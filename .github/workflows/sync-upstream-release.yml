@@ -1,0 +1,90 @@
+---
+# Once a day: when gitroomhq/postiz-app has a newer release than the one this
+# branch is on, move this branch's commits onto it and push v<release>-ul1.
+# That tag builds the image (Build Fork Image), and Dependabot in
+# wtarit/selfhosted then proposes it. Opens an issue when the commits don't
+# apply cleanly, and when upstream supports config_id itself (the fork can go).
+# Pushes with the SYNC_DEPLOY_KEY deploy key: the Actions token can neither push
+# workflow changes nor start the build with its tag push.
+name: "Sync Upstream Release"
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 9 * * *"
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: sync-upstream-release
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: gitroomhq/postiz-app
+      BRANCH: unified-login
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: unified-login
+          fetch-depth: 0
+          ssh-key: ${{ secrets.SYNC_DEPLOY_KEY }}
+
+      - name: Sync
+        run: |
+          open_issue() {
+            if [ -z "$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$1\"" --json number --jq '.[].number')" ]; then
+              gh issue create -R "$GITHUB_REPOSITORY" --title "$1" --body "$2"
+            fi
+          }
+
+          git fetch --quiet --tags "https://github.com/$UPSTREAM.git"
+          latest=$(gh release view -R "$UPSTREAM" --json tagName --jq .tagName)
+          ours=$(git tag -l 'v*-ul*' --sort=-v:refname | head -1)
+          base=${ours%-ul*}
+          echo "upstream release: $latest, ours: $ours (on $base)"
+          [ -n "$latest" ] && [ -n "$ours" ] || { echo "could not read the releases" >&2; exit 1; }
+
+          provider=libraries/nestjs-libraries/src/integrations/social/instagram.provider.ts
+          if git show "$latest:$provider" | grep -q config_id; then
+            open_issue "Upstream $latest supports config_id" \
+              "$UPSTREAM $latest mentions config_id in $provider. Check whether its Instagram provider handles Meta's Unified login; if so, go back to upstream's image and drop this fork."
+          fi
+
+          if [ "$(printf '%s\n%s\n' "$base" "$latest" | sort -V | tail -1)" != "$latest" ] \
+            || [ "$latest" = "$base" ] \
+            || git rev-parse -q --verify "refs/tags/$latest-ul1" >/dev/null; then
+            echo "nothing to do"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+
+          # Upstream changes to the workflows this fork removed come up as
+          # conflicts; they stay removed. Anything else needs a person.
+          if ! git rebase --onto "$latest" "$base" "$BRANCH"; then
+            while :; do
+              conflicted=$(git diff --name-only --diff-filter=U)
+              other=$(printf '%s\n' "$conflicted" | grep -vxF \
+                -e .github/workflows/build-containers.yml \
+                -e .github/workflows/release-from-tag.yml || true)
+              if [ -z "$conflicted" ] || [ -n "$other" ]; then
+                git rebase --abort
+                open_issue "Rebase onto $latest needs a hand" \
+                  "The commits on $BRANCH (from $base) don't apply cleanly on $UPSTREAM $latest. Conflicts: $(echo $conflicted). Rebase by hand (git rebase --onto $latest $base $BRANCH), then push the branch and the tag $latest-ul1."
+                exit 0
+              fi
+              git rm -q $conflicted
+              GIT_EDITOR=true git rebase --continue && break
+            done
+          fi
+
+          git tag -a "$latest-ul1" -m "$latest with Meta Unified Login for Instagram"
+          git push --force-with-lease origin "$BRANCH"
+          git push origin "$latest-ul1"
