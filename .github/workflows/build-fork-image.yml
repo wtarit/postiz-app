@@ -1,7 +1,7 @@
 ---
 # Builds this fork's amd64 image as ghcr.io/<owner>/postiz-app:<tag> for tags
-# like v2.26.4-ul1 (upstream version, then our patch number). The upstream
-# workflows are disabled in this fork.
+# like v2.26.4-ul1 (upstream version, then our patch number). Upstream's
+# image and release workflows are removed in this fork.
 name: "Build Fork Image"
 
 on:
