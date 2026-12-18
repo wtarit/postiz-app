@@ -1,0 +1,51 @@
+---
+# Builds this fork's amd64 image as ghcr.io/<owner>/postiz-app:<tag> for tags
+# like v2.26.4-ul1 (upstream version, then our patch number). The upstream
+# workflows are disabled in this fork.
+name: "Build Fork Image"
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*-ul*'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-image:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Image Tag
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "not usable as an image tag: $GITHUB_REF_NAME" >&2; exit 1; }
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to ghcr
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and Push Image
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/postiz-app:${{ github.ref_name }}
+          NEXT_PUBLIC_VERSION: ${{ github.ref_name }}
+        run: |
+          docker buildx build --platform linux/amd64 \
+            -f Dockerfile.dev \
+            --build-arg "NEXT_PUBLIC_VERSION=$NEXT_PUBLIC_VERSION" \
+            --pull \
+            --no-cache \
+            --provenance=false --sbom=false \
+            --output "type=registry,name=$IMAGE" .
